@@ -109,8 +109,6 @@ tar -I "zstd -T8" -xvf ~/TypeCare/BetterTypes4Py.tar.zst
 tar -I "zstd -T8" -xvf ~/TypeCare/ManyTypes4Py.tar.zst
 ```
 
-> You can skip the dataset download and jump straight to §4 (evaluation) using the pre-computed outputs.
-
 ---
 
 ## 4. Reproduce the paper's tables (RQ1 – RQ3)
