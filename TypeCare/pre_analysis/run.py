@@ -7,10 +7,23 @@ import shutil
 import os
 import ast
 
+# EQ1: install the typet5 shim before any typet5 import so both the main
+# process and multiprocessing worker processes get the lightweight version.
+try:
+    import typet5_shim  # noqa: F401  (side-effect: patches sys.modules)
+except ImportError:
+    pass  # already installed or running inside Docker with real typet5
+
 from .utils import TypingOptionalCheckerLegacy, CSTAnnotator
 from .utils import FunctionLocator, annotate_function
 from typet5.type_check import parse_type_str
 from argparse import ArgumentParser
+
+# EQ1: import the mypy runner so pre-analysis can use either checker
+from run.run_mypy import run_mypy
+
+# Global checker selection — set by CLI arg before PreAnalysis.run() is called
+CHECKER = "pyright"  # "pyright" | "mypy"
 
 class PreAnalysis:
     tool_name: str
@@ -33,6 +46,14 @@ class PreAnalysis:
         output_json = output.decode('utf-8')
 
         return output_json
+
+    def run_checker(self, project_path, file_path):
+        """Run whichever checker is selected (pyright or mypy)."""
+        if CHECKER == "mypy":
+            result = run_mypy(file_path, cwd=str(project_path))
+            return json.dumps(result)
+        else:
+            return self.run_pyright(project_path, file_path)
 
     def check_optional(self, code):
         module = cst.parse_module(code)
@@ -79,7 +100,15 @@ class PreAnalysis:
             with open(copy_path, "w") as f:
                 f.write(annotated_code)
 
-            output_json = self.run_pyright(project_path, copy_relative_path)
+            import time as _time
+            _t0 = _time.time()
+            output_json = self.run_checker(project_path, copy_relative_path)
+            _elapsed = _time.time() - _t0
+
+            # Append per-check timing to a log file for EQ1 analysis
+            timing_log = output_path / "checker_timing.csv"
+            with open(timing_log, "a") as _f:
+                _f.write(f"{json_name},{_elapsed:.4f}\n")
 
             with open(output_path / json_name, "w") as f:
                 f.write(output_json)
@@ -88,7 +117,9 @@ class PreAnalysis:
                 os.remove(copy_path)
 
     def run(self):
-        print(f"Running preprocess for {self.tool_name}...")
+        import time as _time
+        _run_start = _time.time()
+        print(f"Running preprocess for {self.tool_name} (checker={CHECKER})...")
 
         data = self.load_data()
 
@@ -188,6 +219,21 @@ class PreAnalysis:
             finally:
                 if os.path.exists(backup_path):
                     shutil.move(backup_path, file_path)
+
+        _run_end = _time.time()
+        _total_elapsed = _run_end - _run_start
+        summary_path = Path("data") / f"{self.tool_name}_preanalysis_timing_{CHECKER}.json"
+        import json as _json
+        summary = {
+            "tool": self.tool_name,
+            "checker": CHECKER,
+            "total_seconds": round(_total_elapsed, 2),
+            "total_minutes": round(_total_elapsed / 60, 2),
+        }
+        with open(summary_path, "w") as _sf:
+            _json.dump(summary, _sf, indent=4)
+        print(f"\nPre-analysis complete. Total time: {_total_elapsed/60:.1f} min")
+        print(f"Timing summary written to: {summary_path}")
 
 
 class TigerPreAnalysis(PreAnalysis):
@@ -416,7 +462,12 @@ def run(tool_name):
 if __name__ == "__main__":
     argument_parser = ArgumentParser()
     argument_parser.add_argument("--tool", "-t", type=str, required=True, choices=['typet5', 'tiger', 'typegen', 'example'], help="tool name <typet5|tiger|typegen|example>")
+    argument_parser.add_argument("--checker", "-c", type=str, default="pyright", choices=["pyright", "mypy"], help="static type checker to use (default: pyright)")
     args = argument_parser.parse_args()
+
+    import pre_analysis.run as _self
+    _self.CHECKER = args.checker
+    print(f"Using checker: {args.checker}")
 
     if args.tool == "typet5":
         TypeT5PreAnalysis().run()

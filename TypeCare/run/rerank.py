@@ -25,6 +25,9 @@ from utils import remove_prefix_filename, remove_suffix_filename
 
 from .run_static_analysis import run_static_analysis_typet5
 
+# EQ2: compositional augmentation (off by default; enable via flag below)
+COMPOSITIONAL_AUGMENTATION = False
+
 STATIC_CLASSIFICATION = False
 
 ONLY_STATIC_ANALYSIS = False
@@ -924,12 +927,16 @@ def check_var_change(solution_list, param_counter, ret_counter, funcname, clf, r
 
 
         try:
-            shutil.copy(str(first_solution.proj_path / first_solution.file_path), str(first_solution.proj_path / first_solution.file_path) + '.bak')
+            src_file = str(first_solution.proj_path / first_solution.file_path)
+            bak_file = src_file + '.bak'
+            src_exists = os.path.exists(src_file)
+            if src_exists:
+                shutil.copy(src_file, bak_file)
             with Pool() as pool:
                 pool.map(run_static_analysis_typet5, run_info_list)
         finally:
-            if os.path.exists(str(first_solution.proj_path / first_solution.file_path) + '.bak'):
-                shutil.move(str(first_solution.proj_path / first_solution.file_path) + '.bak', str(first_solution.proj_path / first_solution.file_path))
+            if src_exists and os.path.exists(bak_file):
+                shutil.move(bak_file, src_file)
 
 
         for i, change_type in enumerate(zip(*candidate_combs)):
@@ -1222,6 +1229,19 @@ def rerank(proj_path, file_path, result_path, func_name, expects, before_solutio
         if CONTEXT_CANDIDATE:
             solution_list, correct_num = check_var_change(solution_list, param_counter, ret_counter, func_name, clf, ret_clf)
 
+        # EQ2: compositional augmentation for nested types
+        if COMPOSITIONAL_AUGMENTATION:
+            from .compositional_augmentation import compositional_augment
+            solution_list, comp_correct_num = compositional_augment(
+                solution_list,
+                param_counter,
+                ret_counter,
+                func_name,
+                clf,
+                ret_clf,
+                find_top_types_by_tree_fn=find_top_types_by_tree,
+            )
+            correct_num.extend(comp_correct_num)
 
         if ret_correct_num:
             correct_num.append(ret_correct_num)

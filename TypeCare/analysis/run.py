@@ -11,6 +11,16 @@ import time
 from utils import remove_prefix_filename, remove_suffix_filename, output_folder_name
 from evaluation.print_table import PrintTable
 
+
+def _safe_read_code(proj_path, file_path):
+    """Read source code, returning empty string if the file doesn't exist.
+    Used when running EQ2/EQ3 experiments without the full dataset downloaded."""
+    full_path = proj_path / file_path
+    if not full_path.exists():
+        return ""
+    with open(full_path, "r") as f:
+        return f.read()
+
 from config import (
     DATA_PATH, 
     TYPET5_TRANSFORM_PATH, 
@@ -454,15 +464,9 @@ class TypeT5Analysis:
             if file_path in annotations_info:
                 annotations = annotations_info[file_path]
             else:
-                with open(proj_path / file_path, 'r') as f:
-                    code = f.read()
-                annotations = count_annotations(code)
+                code = _safe_read_code(proj_path, file_path)
+                annotations = count_annotations(code) if code else ({}, {})
                 annotations_info[file_path] = annotations
-
-            # print(file_path)
-            # print(proj_path)
-            # input()
-            # continue
 
             proj_usage_infos.update_usage_infos(proj_path)
 
@@ -1560,8 +1564,15 @@ if __name__ == "__main__":
     argument_parser.add_argument("--tool", "-t", type=str, default="")
     argument_parser.add_argument("--all", "-a", action="store_true", help="Run all analysis tools")
     argument_parser.add_argument("--evaluate", "-e", action="store_true", help="Evaluate the analysis results")
+    argument_parser.add_argument("--comp", action="store_true", help="EQ2: enable compositional augmentation for nested types")
 
     args = argument_parser.parse_args()
+
+    # EQ2: toggle compositional augmentation
+    if args.comp:
+        import run.rerank as _rerank_mod
+        _rerank_mod.COMPOSITIONAL_AUGMENTATION = True
+        print("[EQ2] Compositional augmentation ENABLED")
 
     if args.evaluate:
         evaluate()

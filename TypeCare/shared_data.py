@@ -70,7 +70,11 @@ def get_ast_cache(proj_path, file_path: str, func_name: str, params: List[str]) 
         AST_CACHE[file_path] = {}
 
     if func_name not in AST_CACHE[file_path]:
-        with open(proj_path / file_path, 'r') as file:
+        full_path = proj_path / file_path
+        if not full_path.exists():
+            AST_CACHE[file_path][func_name] = None
+            return None
+        with open(full_path, 'r') as file:
             file_content = file.read()
             try:
                 matched_function = find_function_body(file_content, func_name, params)
