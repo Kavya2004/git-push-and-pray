@@ -36,3 +36,7 @@ TYPET5_OUTPUT_PATH = OUTPUT_PATH / "typet5_result.pkl"
 # Configuration for Example
 EXAMPLE_TRANSFORM_PATH = PRED_PATH / "Example" / "transformed_result.json"
 EXAMPLE_OUTPUT_PATH = OUTPUT_PATH / "example_result.pkl"
+
+# Configuration for EQ3 FastAPI extension dataset
+FASTAPI_TRANSFORM_PATH = Path("eq3_dataset") / "eq3_transformed_result.json"
+FASTAPI_OUTPUT_PATH = OUTPUT_PATH / "fastapi_result.pkl"

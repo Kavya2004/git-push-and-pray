@@ -31,6 +31,8 @@ from config import (
     TYPEGEN_OUTPUT_PATH,
     EXAMPLE_TRANSFORM_PATH,
     EXAMPLE_OUTPUT_PATH,
+    FASTAPI_TRANSFORM_PATH,
+    FASTAPI_OUTPUT_PATH,
     MODEL_PATH
 )
     
@@ -1520,6 +1522,196 @@ def analysis_tiger():
     print()
     tiger_analysis.print_arg_ret_top_k()
 
+class FastAPIAnalysis:
+    """
+    EQ3: TypeCare analysis on the FastAPI extension dataset.
+    Mirrors ExampleAnalysis / TypeGenAnalysis (single-param mode).
+    Source repo lives at /tmp/fastapi.
+    Pre-analysis data lives at data/FastAPI/ (populated by pre_analysis.run --tool=fastapi).
+    """
+    tool_name = "FastAPI"
+    problem_list: ProblemList
+
+    def __init__(self):
+        self.problem_list = self.load_transformed_data()
+
+    def get_result_path(self, repo_name, file_path, target, param):
+        folder_name = output_folder_name(repo_name, file_path)
+        path = DATA_PATH / "FastAPI" / folder_name / target.replace('.', '_') / param
+        return path if path.exists() else None
+
+    def load_transformed_data(self):
+        logger.info("Loading FastAPI (EQ3) transformed prediction results...")
+        problem_list = ProblemList()
+        error_num = 0
+
+        with open(FASTAPI_TRANSFORM_PATH) as f:
+            results = json.load(f)
+        logger.info("FastAPI predictions loaded: %i entries", len(results))
+
+        for i, data in enumerate(results):
+            repo_name  = data['repo_name']
+            file_path  = data['file_path']
+            target     = data['target']
+            params     = data['params']
+            preds      = data['predictions']
+            expects    = data['expects']
+            cat        = data.get('cat')
+            generic    = data.get('generic')
+            total_preds = data.get('total_predictions')
+
+            result_path = self.get_result_path(repo_name, file_path, target, params[0])
+            if result_path is None:
+                error_num += 1
+                continue
+
+            info_json = result_path / "info.json"
+            if not info_json.exists():
+                error_num += 1
+                continue
+
+            with open(info_json) as f:
+                info = json.load(f)
+            correct_num_list = info['correct']
+
+            # Drop None-expected entries
+            none_idx = [j for j, e in enumerate(expects) if e is None]
+            expects_clean = [str(parse_type_str(e)) for j, e in enumerate(expects)
+                             if j not in none_idx]
+            preds_clean = []
+            for pred_set in preds:
+                new_pred = []
+                for j, x in enumerate(pred_set):
+                    if j in none_idx:
+                        continue
+                    try:
+                        new_pred.append(str(parse_type_str(x)))
+                    except Exception:
+                        new_pred.append(x)
+                preds_clean.append(new_pred)
+            params_clean = [p for j, p in enumerate(params) if j not in none_idx]
+
+            problem = Problem(repo_name, file_path, result_path, target,
+                              correct_num_list, params_clean, preds_clean,
+                              expects_clean, cat=cat, generic=generic,
+                              total_preds=total_preds)
+            problem.set_before_solutions(list(range(min(len(preds_clean), 5))))
+            problem_list.add_problem(problem)
+
+        logger.info("FastAPI problems loaded: %i (skipped %i)",
+                    len(problem_list.get_problem_list()), error_num)
+        return problem_list
+
+    def get_after_solutions(self):
+        with open(MODEL_PATH / 'many_random_forest_model.pkl', 'rb') as f:
+            clf = pickle.load(f)
+        with open(MODEL_PATH / 'many_ret_random_forest_model.pkl', 'rb') as f:
+            ret_clf = pickle.load(f)
+
+        annotations_info = {}
+        proj_usage_infos = ProjectUsageInfos()
+
+        for i, problem in enumerate(self.problem_list.get_problem_list()):
+            if i % 20 == 0:
+                logger.info(f"({i+1}/{len(self.problem_list.get_problem_list())}) Processing...")
+
+            proj_path = Path("/tmp/fastapi") / problem.repo_name
+            file_path = problem.file_path
+
+            func_name   = problem.target
+            result_path = self.get_result_path(problem.repo_name, problem.file_path,
+                                               problem.target, problem.params[0])
+            if result_path is None:
+                continue
+
+            removed_json_path = result_path / "removed.json"
+            if not removed_json_path.exists():
+                continue
+
+            with open(removed_json_path) as f:
+                removed_json = json.load(f)['generalDiagnostics']
+            for rem in removed_json:
+                rem['file'] = remove_suffix_filename(
+                    remove_prefix_filename(rem['file']), is_removed=True)
+
+            analysis_results = []
+            for j in range(5):
+                mod_path = result_path / f"modified_{j}.json"
+                try:
+                    with open(mod_path) as f:
+                        mod_json = json.load(f)['generalDiagnostics']
+                    for mod in mod_json:
+                        mod['file'] = remove_suffix_filename(
+                            remove_prefix_filename(mod['file']), is_removed=False)
+                    analysis_results.append(get_diff_by_remove(mod_json, removed_json))
+                except Exception:
+                    continue
+
+            if not analysis_results:
+                continue
+
+            code = _safe_read_code(proj_path, file_path)
+            if file_path not in annotations_info:
+                annotations_info[file_path] = count_annotations(code) if code else ({}, {})
+            param_count, ret_count = annotations_info[file_path]
+
+            proj_usage_infos.update_usage_infos(proj_path)
+
+            param_counter = defaultdict(Counter)
+            ret_counter   = defaultdict(Counter)
+            for func, clist in param_count.items():
+                if func == problem.target:
+                    continue
+                for c in clist:
+                    for var, typ in c.items():
+                        param_counter[var][typ] += 1
+            for func, clist in ret_count.items():
+                if func == problem.target:
+                    continue
+                for c in clist:
+                    for var, typ in c.items():
+                        ret_counter[var][typ] += 1
+
+            target_split = func_name.split('.')
+            target_class = '.'.join(target_split[:-1])
+            target_func  = target_split[-1]
+            ctx_types        = proj_usage_infos.extract_ctx_types(
+                proj_path, file_path, target_class, target_func)
+            target_ctx_types = proj_usage_infos.extract_target_ctx_types(
+                proj_path, file_path, target_class, target_func)
+
+            before_solutions = [j for j in range(len(analysis_results))]
+            problem.set_before_solutions(before_solutions)
+
+            after_solutions, correct_num = rerank(
+                proj_path, file_path, result_path, func_name,
+                problem.expects, before_solutions, analysis_results,
+                problem.preds, problem.params,
+                param_counter, ret_counter, False,
+                ctx_types, target_ctx_types,
+                problem.total_preds, clf, ret_clf
+            )
+
+            problem.set_after_solutions([s.num for s in after_solutions])
+            for cn in correct_num:
+                problem.add_correct_num(cn)
+            for sol in after_solutions:
+                if sol.num >= 5:
+                    problem.add_pred(sol.num, sol.pred)
+
+    def print_top_k(self):
+        self.problem_list.print_top_k()
+
+    def print_base_top_k(self):
+        self.problem_list.print_base_top_k()
+
+    def return_top_k(self):
+        return self.problem_list.return_top_k()
+
+    def return_base_top_k(self):
+        return self.problem_list.return_base_top_k()
+
+
 def analysis_example():
     example_analysis = ExampleAnalysis()
     example_analysis.get_after_solutions()
@@ -1529,6 +1721,20 @@ def analysis_example():
 
     print("Top K")
     example_analysis.print_top_k()
+
+
+def analysis_fastapi():
+    """EQ3: run TypeCare on the FastAPI extension dataset."""
+    fastapi_analysis = FastAPIAnalysis()
+    fastapi_analysis.get_after_solutions()
+
+    with open(FASTAPI_OUTPUT_PATH, 'wb') as f:
+        pickle.dump(fastapi_analysis, f)
+
+    print("\n=== EQ3: FastAPI — Top K (Exact Match) ===")
+    fastapi_analysis.print_top_k()
+    print("\n=== EQ3: FastAPI — Base Match ===")
+    fastapi_analysis.print_base_top_k()
 
 
 def evaluate():
@@ -1591,3 +1797,5 @@ if __name__ == "__main__":
             analysis_tiger()
         elif args.tool == "example":
             analysis_example()
+        elif args.tool == "fastapi":
+            analysis_fastapi()

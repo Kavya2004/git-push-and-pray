@@ -459,9 +459,78 @@ def run(tool_name):
     pre_analysis.run()
 
 
+class FastAPIPreAnalysis(PreAnalysis):
+    """
+    EQ3: Pre-analysis for the FastAPI extension dataset.
+    Uses the same single-param annotation strategy as Tiger/TypeGen.
+    benchmark_path points at /tmp/fastapi (the cloned repo root).
+    Prediction JSON lives at eq3_dataset/eq3_transformed_result.json.
+    """
+    tool_name = "FastAPI"
+    benchmark_path = Path("/tmp")   # project_path = /tmp / "fastapi" = /tmp/fastapi
+    is_single = True
+
+    def load_data(self):
+        with open("eq3_dataset/eq3_transformed_result.json") as f:
+            return json.load(f)
+
+    def make_annotator(self, code, target_name, params):
+        self.code = code
+        self.target_name = target_name
+        self.params = params
+
+    def annotate(self, predictions, is_removed=False):
+        root = ast.parse(self.code)
+        locator = FunctionLocator()
+
+        parts = self.target_name.split(".")
+        if len(parts) >= 2:
+            self.class_name = parts[-2]
+            self.method_name = parts[-1]
+        else:
+            self.class_name = "global"
+            self.method_name = parts[0]
+
+        if self.params[0] == "__RET__":
+            self.var_name = self.method_name
+            self.kind = "return"
+        else:
+            self.var_name = self.params[0]
+            self.kind = "arg"
+
+        if is_removed:
+            node = locator.run(root, f"{self.method_name}@{self.class_name}",
+                               self.var_name, self.kind)
+            if node is None:
+                return None
+            annotate_function(node, None, self.var_name,
+                              is_param=(self.kind == "arg"), is_removed=True)
+        else:
+            pred = predictions[0]
+            if pred is None:
+                return None
+            try:
+                parsed_type = str(parse_type_str(pred))
+            except Exception:
+                return None
+            node = locator.run(root, f"{self.method_name}@{self.class_name}",
+                               self.var_name, self.kind)
+            if node is None:
+                return None
+            annotate_function(node, parsed_type, self.var_name,
+                              is_param=(self.kind == "arg"))
+
+        return ast.unparse(root)
+
+    def run_pre_analysis(self, code, top_n_predictions):
+        if self.check_optional(code):
+            top_n_predictions = self.change_optional_type(top_n_predictions)
+        return top_n_predictions
+
+
 if __name__ == "__main__":
     argument_parser = ArgumentParser()
-    argument_parser.add_argument("--tool", "-t", type=str, required=True, choices=['typet5', 'tiger', 'typegen', 'example'], help="tool name <typet5|tiger|typegen|example>")
+    argument_parser.add_argument("--tool", "-t", type=str, required=True, choices=['typet5', 'tiger', 'typegen', 'example', 'fastapi'], help="tool name <typet5|tiger|typegen|example|fastapi>")
     argument_parser.add_argument("--checker", "-c", type=str, default="pyright", choices=["pyright", "mypy"], help="static type checker to use (default: pyright)")
     args = argument_parser.parse_args()
 
@@ -477,3 +546,5 @@ if __name__ == "__main__":
         TigerPreAnalysis().run()
     elif args.tool == "example":
         ExamplePreAnalysis().run()
+    elif args.tool == "fastapi":
+        FastAPIPreAnalysis().run()
